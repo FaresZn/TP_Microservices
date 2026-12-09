@@ -1,0 +1,108 @@
+services:
+
+  # ======================================================
+  # 1) Serveur Eureka : doit démarrer en premier
+  # ======================================================
+  eureka-server:
+    build: ./EurekaServer           # dossier contenant le Dockerfile
+    image: tp/eureka-server            # nom de l'image construite
+    container_name: eureka-server      # nom DNS utilisé par les autres conteneurs
+    ports:
+      - "8761:8761"                    # port_machine:port_conteneur
+    networks:
+      - ms-network
+    healthcheck:                       # Eureka n'est "healthy" que lorsqu'il répond
+      test: ["CMD", "curl", "-f", "http://localhost:8761/actuator/health"]
+      interval: 10s                    # vérification toutes les 10 s
+      timeout: 5s
+      retries: 10                      # 10 échecs => unhealthy
+      start_period: 30s                # délai de grâce au démarrage
+
+  # ======================================================
+  # 2) ms-student-service, instance 1 (port 8081)
+  # ======================================================
+  ms-student-service-1:
+    build: ./ms-student-service
+    image: tp/ms-student-service       # MÊME image pour les 2 instances
+    container_name: ms-student-service-1
+    environment:
+      SERVER_PORT: 8081
+      EUREKA_URL: http://eureka-server:8761/eureka/   # nom du conteneur, pas localhost
+    ports:
+      - "8081:8081"
+    networks:
+      - ms-network
+    depends_on:
+      eureka-server:
+        condition: service_healthy     # attend qu'Eureka soit réellement prêt
+
+  # ======================================================
+  # 3) ms-student-service, instance 2 (port 8082)
+  # ======================================================
+  ms-student-service-2:
+    build: ./ms-student-service        # même Dockerfile -> même image (cache)
+    image: tp/ms-student-service
+    container_name: ms-student-service-2
+    environment:
+      SERVER_PORT: 8082                # seule différence avec l'instance 1
+      EUREKA_URL: http://eureka-server:8761/eureka/
+    ports:
+      - "8082:8082"
+    networks:
+      - ms-network
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+
+  # ======================================================
+  # 4) ms-reservation-service (appelle Student via OpenFeign)
+  # ======================================================
+  ms-reservation-service:
+    build: ./ms-reservation-service
+    image: tp/ms-reservation-service
+    container_name: ms-reservation-service
+    environment:
+      SERVER_PORT: 8083
+      EUREKA_URL: http://eureka-server:8761/eureka/
+    ports:
+      - "8083:8083"
+    networks:
+      - ms-network
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      ms-student-service-1:
+        condition: service_started
+      ms-student-service-2:
+        condition: service_started
+
+  # ======================================================
+  # 5) API Gateway : point d'entrée unique
+  # ======================================================
+  gateway:
+    build: ./Gateway
+    image: tp/gateway
+    container_name: gateway
+    environment:
+      SERVER_PORT: 9000
+      EUREKA_URL: http://eureka-server:8761/eureka/
+    ports:
+      - "9000:9000"
+    networks:
+      - ms-network
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      ms-student-service-1:
+        condition: service_started
+      ms-student-service-2:
+        condition: service_started
+      ms-reservation-service:
+        condition: service_started
+
+# ======================================================
+# Réseau commun : chaque conteneur est joignable par son nom
+# ======================================================
+networks:
+  ms-network:
+    driver: bridge
